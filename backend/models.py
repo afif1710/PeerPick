@@ -28,6 +28,12 @@ class UserResponse(BaseModel):
         from_attributes = True
         populate_by_name = True
 
+class ProfileUpdate(BaseModel):
+    """Model for updating user profile."""
+    name: Optional[str] = None
+    bio: Optional[str] = None
+    avatar: Optional[str] = None
+
 class VideoEmbed(BaseModel):
     provider: Literal['youtube', 'vimeo']
     video_id: str = Field(alias='videoId')
@@ -236,4 +242,11 @@ class SearchResults(BaseModel):
     users: List[UserResponse] = []
 
 class GoogleAuthRequest(BaseModel):
+    """Legacy - kept for compatibility but deprecated."""
     token: str
+
+class OAuthRequest(BaseModel):
+    """OAuth request with explicit intent for signup vs signin."""
+    provider: Literal['google'] = 'google'
+    intent: Literal['signup', 'signin']
+    token: str  # Access token from OAuth flow

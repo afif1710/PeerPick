@@ -16,7 +16,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useTheme } from '@/components/theme-provider';
-import { useAuthStore, useUIStore, useNotificationStore, demoLogin, demoAdminLogin } from '@/store';
+import { useAuthStore, useUIStore, useNotificationStore } from '@/store';
 import SearchBar from '@/components/common/SearchBar';
 
 export const Navbar: React.FC = () => {
@@ -192,10 +192,6 @@ export const Navbar: React.FC = () => {
                     <Bell className="mr-2 h-4 w-4" />
                     Activity
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => navigate('/settings')}>
-                    <Settings className="mr-2 h-4 w-4" />
-                    Settings
-                  </DropdownMenuItem>
                   {isAdmin && (
                     <>
                       <DropdownMenuSeparator />
@@ -221,23 +217,6 @@ export const Navbar: React.FC = () => {
               <Button size="sm" onClick={() => openAuthModal('signup')}>
                 Sign Up
               </Button>
-              {/* Demo buttons for testing */}
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="outline" size="sm" className="hidden md:flex">
-                    Demo
-                    <ChevronDown className="ml-1 h-4 w-4" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={demoLogin}>
-                    Demo User Login
-                  </DropdownMenuItem>
-                  <DropdownMenuItem onClick={demoAdminLogin}>
-                    Demo Admin Login
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
             </>
           )}
         </div>

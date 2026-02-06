@@ -4,6 +4,9 @@ from datetime import datetime, timezone
 from typing import Optional, List
 from contextlib import asynccontextmanager
 
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
+
 from fastapi import FastAPI, HTTPException, Depends, Query, status, Request
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -14,20 +17,19 @@ from config import get_settings
 from database import get_supabase_admin
 from auth import (
     get_password_hash, verify_password, create_access_token,
-    create_verification_token, verify_token,
     get_current_user, get_current_user_optional, get_admin_user, get_admin_only
 )
 from email_service import email_service
 from storage import get_presigned_upload_url, validate_image_url
 from models import (
     SignupRequest, SignupResponse, LoginRequest, AuthResponse,
-    UserResponse, NicheResponse, NicheCreate,
+    UserResponse, NicheResponse, NicheCreate, ProfileUpdate,
     ReviewCreate, ReviewUpdate, ReviewResponse,
     ReportCreate, ReportResponse, ReportActionRequest,
     AuditLogResponse, PresignRequest, PresignResponse,
     PaginatedResponse, SuggestNicheRequest, SuggestNicheResponse,
     MergeNichesRequest, AnalyticsSummary, SearchResults,
-    GoogleAuthRequest, VideoEmbed
+    GoogleAuthRequest, OAuthRequest, VideoEmbed
 )
 
 settings = get_settings()
@@ -180,6 +182,41 @@ async def create_audit_log(action: str, target_type: str, target_id: str, user_i
     except Exception as e:
         print(f"Failed to create audit log: {e}")
 
+def create_db_verification_token(user_id: str) -> str:
+    """
+    Create a verification token and store it in the database.
+    Returns the UUID token string for use in verification URLs.
+    """
+    supabase = get_supabase_admin()
+    from datetime import timedelta
+    
+    token = str(uuid.uuid4())
+    expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+    
+    result = supabase.table("email_verifications").insert({
+        "id": str(uuid.uuid4()),
+        "user_id": user_id,
+        "token": token,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "expires_at": expires_at.isoformat(),
+        "used": False
+    }).execute()
+    
+    if getattr(result, "error", None):
+        print(f"Failed to create verification token: {result.error}")
+        raise HTTPException(status_code=500, detail="Failed to create verification token")
+    
+    print(f"Created verification token for user {user_id}: {token[:8]}...")
+    return token
+
+def invalidate_user_verification_tokens(user_id: str):
+    """Mark all existing verification tokens for a user as used."""
+    supabase = get_supabase_admin()
+    try:
+        supabase.table("email_verifications").update({"used": True}).eq("user_id", user_id).execute()
+    except Exception as e:
+        print(f"Failed to invalidate old tokens: {e}")
+
 # ==================== AUTH ENDPOINTS ====================
 
 @app.post("/api/auth/signup", response_model=SignupResponse, status_code=201)
@@ -225,8 +262,8 @@ async def signup(
     if not result.data:
         raise HTTPException(status_code=500, detail="Failed to create user")
     
-    # Send verification email
-    token = create_verification_token(user_id)
+    # Create verification token in database and send email
+    token = create_db_verification_token(user_id)
     await email_service.send_verification_email(payload.email, payload.name, token)
     
     return {
@@ -236,20 +273,51 @@ async def signup(
 
 
 @app.get("/api/auth/verify")
-async def verify_email(token: str):
-    payload = verify_token(token)
-    
-    if not payload or payload.get("type") != "verification":
-        raise HTTPException(status_code=400, detail="Invalid or expired verification token")
-    
-    user_id = payload.get("user_id")
-    
+async def verify_email_get(token: str):
+    """GET version - for clicking links in emails."""
+    return await _verify_email(token)
+
+@app.post("/api/auth/verify")
+async def verify_email_post(payload: dict):
+    """POST version - for programmatic verification."""
+    token = payload.get("token")
+    if not token:
+        raise HTTPException(status_code=400, detail="Token is required")
+    return await _verify_email(token)
+
+async def _verify_email(token: str):
+    """Shared verification logic using DB-stored tokens."""
     supabase = get_supabase_admin()
-    result = supabase.table("users").update({"email_verified": True}).eq("id", user_id).execute()
     
-    if not result.data:
+    # Look up the token in the database
+    result = supabase.table("email_verifications").select("*").eq("token", token).execute()
+    
+    if not result.data or len(result.data) == 0:
+        raise HTTPException(status_code=400, detail="Invalid verification token")
+    
+    verification = result.data[0]
+    
+    # Check if token is already used
+    if verification.get("used"):
+        raise HTTPException(status_code=400, detail="Verification token has already been used")
+    
+    # Check if token is expired
+    expires_at = datetime.fromisoformat(verification["expires_at"].replace("Z", "+00:00"))
+    if datetime.now(timezone.utc) > expires_at:
+        raise HTTPException(status_code=400, detail="Verification token has expired")
+    
+    user_id = verification["user_id"]
+    
+    # Mark token as used
+    supabase.table("email_verifications").update({"used": True}).eq("id", verification["id"]).execute()
+    
+    # Update user's email_verified status
+    user_result = supabase.table("users").update({"email_verified": True}).eq("id", user_id).execute()
+    
+    if not user_result.data:
         raise HTTPException(status_code=400, detail="User not found")
     
+    print(f"Email verified for user {user_id}")
     return {"message": "Email verified successfully", "verified": True}
 
 @app.post("/api/auth/login", response_model=AuthResponse)
@@ -257,23 +325,23 @@ async def verify_email(token: str):
 async def login(request: Request, payload: LoginRequest):
     supabase = get_supabase_admin()
     
-    result = supabase.table("users").select("*").eq("email", payload.email).single().execute()
-    if getattr(result, "error", None) and result.error.code != 'PGRST116': # Ignore/handle 'no rows found' separately if needed, but single() usually errors on none
-         # Actually with single(), if not found it might return 406 or similar from supabase-py but let's check error
-         print("SUPABASE ERROR (login):", result.error)
-         # Don't expose internal error to user for login
+    # Check if user exists
+    result = supabase.table("users").select("*").eq("email", payload.email).execute()
     
-    if not result.data:
-        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if not result.data or len(result.data) == 0:
+        raise HTTPException(status_code=404, detail="Account does not exist, please sign up")
     
-    user = result.data
+    user = result.data[0]
     
+    # Check password
     if not verify_password(payload.password, user["password_hash"]):
-        raise HTTPException(status_code=401, detail="Invalid email or password")
+        raise HTTPException(status_code=401, detail="Invalid credentials")
     
     if user.get("banned", False):
         raise HTTPException(status_code=403, detail="Account is banned")
     
+    # Create token with user ID
+    print(f"DEBUG login: Creating token for user {user['email']} with id {user['id']}")
     access_token = create_access_token(data={"sub": user["id"]})
     
     return {
@@ -284,30 +352,237 @@ async def login(request: Request, payload: LoginRequest):
 
 @app.get("/api/auth/me")
 async def get_me(current_user: dict = Depends(get_current_user)):
+    print(f"DEBUG /api/auth/me: Returning user {current_user['email']}")
     return {"user": format_user_response(current_user)}
 
-@app.post("/api/auth/google")
-async def google_auth(payload: GoogleAuthRequest):
-    # DEV_ONLY_DEMO_GOOGLE
-    # This is a placeholder for development only. Do not enable in production without real credentials.
+@app.patch("/api/users/me", response_model=UserResponse)
+async def update_profile(payload: ProfileUpdate, current_user: dict = Depends(get_current_user)):
+    """Update the current user's profile. Requires email verification."""
     
-    if not settings.google_client_id or settings.google_client_id == "placeholder-google-client-id":
-        print("WARNING: Using DEV_ONLY_DEMO_GOOGLE mode")
-        # For demo purposes, we might allow it or just block it. 
-        # User requested to keep it as demo logic but marked clearly.
-        pass
+    # Require email verification for profile updates
+    if not current_user.get("email_verified", False):
+        raise HTTPException(
+            status_code=403, 
+            detail="Please verify your email before updating your profile"
+        )
+    
+    supabase = get_supabase_admin()
+    
+    # Build update dict with only provided fields
+    update_data = {}
+    if payload.name is not None:
+        update_data["name"] = payload.name
+    if payload.bio is not None:
+        update_data["bio"] = payload.bio
+    if payload.avatar is not None:
+        update_data["avatar"] = payload.avatar
+    
+    if not update_data:
+        raise HTTPException(status_code=400, detail="No fields to update")
+    
+    result = supabase.table("users").update(update_data).eq("id", current_user["id"]).execute()
+    
+    if not result.data:
+        raise HTTPException(status_code=500, detail="Failed to update profile")
+    
+    return format_user_response(result.data[0])
 
-    # Placeholder for Google OAuth
-    # In production, verify token with Google and create/login user
-    raise HTTPException(
-        status_code=501, 
-        detail="Google OAuth not configured. Please set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET"
+@app.post("/api/auth/resend-verification")
+async def resend_verification(current_user: dict = Depends(get_current_user)):
+    """Resend verification email for authenticated user."""
+    if current_user.get("email_verified", False):
+        raise HTTPException(status_code=400, detail="Email is already verified")
+    
+    # Invalidate any existing tokens for this user
+    invalidate_user_verification_tokens(current_user["id"])
+    
+    # Create a new verification token in the database
+    token = create_db_verification_token(current_user["id"])
+    await email_service.send_verification_email(
+        current_user["email"], 
+        current_user["name"], 
+        token
     )
+    
+    return {"message": "Verification email sent. Check your inbox (or console in dev mode)."}
 
-    raise HTTPException(
-        status_code=501, 
-        detail="Google OAuth not configured. Please set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET"
-    )
+@app.post("/api/auth/oauth")
+async def oauth_auth(payload: OAuthRequest):
+    """
+    OAuth authentication with explicit intent.
+    
+    - intent="signup": Creates new user if not exists, returns 409 if already exists
+    - intent="signin": Signs in existing user, returns 404 if not exists
+    
+    Does NOT auto-create users for signin or auto-signin for signup.
+    """
+    import requests as http_requests
+    
+    # Check if Google auth is configured
+    if payload.provider == "google" and not settings.google_client_id:
+        raise HTTPException(
+            status_code=503,
+            detail="Google authentication is not enabled on this server."
+        )
+    
+    try:
+        user_email = None
+        user_name = None
+        picture = None
+        
+        # Verify the access token by fetching user info from Google
+        if payload.provider == "google":
+            try:
+                resp = http_requests.get(
+                    "https://www.googleapis.com/oauth2/v3/userinfo",
+                    headers={"Authorization": f"Bearer {payload.token}"},
+                    timeout=10
+                )
+                
+                if resp.status_code == 200:
+                    data = resp.json()
+                    user_email = data.get('email')
+                    user_name = data.get('name', 'Google User')
+                    picture = data.get('picture')
+                else:
+                    print(f"Google UserInfo Error: {resp.status_code} - {resp.text}")
+                    raise HTTPException(
+                        status_code=401, 
+                        detail="Invalid or expired Google token. Please try again."
+                    )
+            except http_requests.RequestException as e:
+                print(f"Google API Request Error: {e}")
+                raise HTTPException(
+                    status_code=503, 
+                    detail="Could not connect to Google servers. Please try again."
+                )
+        else:
+            raise HTTPException(status_code=400, detail=f"Unsupported provider: {payload.provider}")
+
+        if not user_email:
+            raise HTTPException(
+                status_code=401, 
+                detail="Could not retrieve email from provider. Please ensure you granted email permission."
+            )
+
+        print(f"DEBUG oauth: Provider={payload.provider}, Intent={payload.intent}, Email={user_email}")
+        
+        supabase = get_supabase_admin()
+        
+        # Check if user already exists
+        existing_result = supabase.table("users").select("*").eq("email", user_email).execute()
+        user_exists = existing_result.data and len(existing_result.data) > 0
+        existing_user = existing_result.data[0] if user_exists else None
+        
+        # ============ INTENT: SIGNUP ============
+        if payload.intent == "signup":
+            if user_exists:
+                print(f"DEBUG oauth signup: User {user_email} already exists - returning 409")
+                raise HTTPException(
+                    status_code=409, 
+                    detail="Account already exists, please sign in"
+                )
+            
+            # Create new user
+            user_id = str(uuid.uuid4())
+            random_pass = str(uuid.uuid4())[:32]
+            hashed_password = get_password_hash(random_pass)
+            
+            user_data = {
+                "id": user_id,
+                "email": user_email,
+                "name": user_name or "Google User",
+                "password_hash": hashed_password,
+                "role": "user",
+                "email_verified": True,  # OAuth accounts are pre-verified
+                "banned": False,
+                "avatar": picture,
+                "bio": None,
+                "review_count": 0,
+                "follower_count": 0,
+                "following_count": 0,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            
+            print(f"DEBUG oauth signup: Creating new user {user_email} with id {user_id}")
+            create_result = supabase.table("users").insert(user_data).execute()
+            
+            if not create_result.data or len(create_result.data) == 0:
+                error_msg = getattr(create_result, 'error', None)
+                print(f"Supabase Insert Error: {error_msg}")
+                raise HTTPException(
+                    status_code=500, 
+                    detail="Failed to create account. Please try again."
+                )
+            
+            user = create_result.data[0]
+            print(f"DEBUG oauth signup: Successfully created user {user['email']}")
+            
+            # Generate JWT access token
+            access_token = create_access_token(data={"sub": user["id"]})
+            
+            # Return 201 Created for signup
+            return {
+                "accessToken": access_token,
+                "tokenType": "bearer",
+                "user": format_user_response(user)
+            }
+        
+        # ============ INTENT: SIGNIN ============
+        elif payload.intent == "signin":
+            if not user_exists:
+                print(f"DEBUG oauth signin: User {user_email} not found - returning 404")
+                raise HTTPException(
+                    status_code=404, 
+                    detail="Account does not exist, please sign up"
+                )
+            
+            # Check if banned
+            if existing_user.get("banned", False):
+                raise HTTPException(status_code=403, detail="Account is banned")
+            
+            # Optionally update avatar if user doesn't have one
+            if not existing_user.get("avatar") and picture:
+                supabase.table("users").update({"avatar": picture}).eq("id", existing_user["id"]).execute()
+                existing_user["avatar"] = picture
+            
+            print(f"DEBUG oauth signin: Signing in user {existing_user['email']} with id {existing_user['id']}")
+            
+            # Generate JWT access token
+            access_token = create_access_token(data={"sub": existing_user["id"]})
+            
+            return {
+                "accessToken": access_token,
+                "tokenType": "bearer",
+                "user": format_user_response(existing_user)
+            }
+        
+        else:
+            raise HTTPException(status_code=400, detail=f"Invalid intent: {payload.intent}")
+
+    except HTTPException:
+        # Re-raise HTTP exceptions as-is
+        raise
+    except Exception as e:
+        print(f"OAuth Unexpected Error: {type(e).__name__}: {str(e)}")
+        raise HTTPException(
+            status_code=500, 
+            detail="Authentication failed. Please try again."
+        )
+
+
+# Legacy endpoint - redirects to new oauth endpoint with intent=signin (for backward compatibility)
+@app.post("/api/auth/google", response_model=AuthResponse)
+async def google_auth_legacy(payload: GoogleAuthRequest):
+    """
+    Legacy Google auth endpoint. Kept for backward compatibility.
+    Behaves like signin - if user doesn't exist, returns 404.
+    """
+    from models import OAuthRequest
+    oauth_payload = OAuthRequest(provider="google", intent="signin", token=payload.token)
+    return await oauth_auth(oauth_payload)
+
+
 
 # ==================== USERS ENDPOINTS ====================
 

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { User, Notification, Review } from '@/types/api';
-import { currentUser, notifications as seedNotifications } from '@/data/seed';
+import { notifications as seedNotifications } from '@/data/seed';
 
 interface AuthState {
   user: User | null;
@@ -61,19 +61,19 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       isAuthenticated: false,
       isAdmin: false,
-      login: (user) => set({ 
-        user, 
-        isAuthenticated: true, 
-        isAdmin: user.role === 'admin' 
+      login: (user) => set({
+        user,
+        isAuthenticated: true,
+        isAdmin: user.role === 'admin'
       }),
-      logout: () => set({ 
-        user: null, 
-        isAuthenticated: false, 
-        isAdmin: false 
+      logout: () => set({
+        user: null,
+        isAuthenticated: false,
+        isAdmin: false
       }),
-      setUser: (user) => set({ 
-        user, 
-        isAdmin: user.role === 'admin' 
+      setUser: (user) => set({
+        user,
+        isAdmin: user.role === 'admin'
       }),
     }),
     {
@@ -97,10 +97,10 @@ export const useUIStore = create<UIState>((set) => ({
   openComposer: () => set({ composerOpen: true }),
   closeComposer: () => set({ composerOpen: false }),
   toggleSearch: () => set((state) => ({ searchOpen: !state.searchOpen })),
-  openLightbox: (images, index = 0) => set({ 
-    lightboxOpen: true, 
-    lightboxImages: images, 
-    lightboxIndex: index 
+  openLightbox: (images, index = 0) => set({
+    lightboxOpen: true,
+    lightboxImages: images,
+    lightboxIndex: index
   }),
   closeLightbox: () => set({ lightboxOpen: false }),
   setLightboxIndex: (index) => set({ lightboxIndex: index }),
@@ -114,7 +114,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     unreadCount: state.unreadCount + 1,
   })),
   markAsRead: (id) => set((state) => ({
-    notifications: state.notifications.map(n => 
+    notifications: state.notifications.map(n =>
       n.id === id ? { ...n, read: true } : n
     ),
     unreadCount: Math.max(0, state.unreadCount - 1),
@@ -163,12 +163,4 @@ export const useToastStore = create<ToastState>((set) => ({
   })),
 }));
 
-// Demo login helper
-export const demoLogin = () => {
-  useAuthStore.getState().login(currentUser);
-};
 
-export const demoAdminLogin = () => {
-  const adminUser = { ...currentUser, role: 'admin' as const, name: 'Admin User' };
-  useAuthStore.getState().login(adminUser);
-};

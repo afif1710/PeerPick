@@ -1,23 +1,34 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from jose import JWTError, jwt
-from passlib.context import CryptContext
+import bcrypt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from config import get_settings
 from database import get_supabase_admin
 
 settings = get_settings()
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 security = HTTPBearer(auto_error=False)
 
 ALGORITHM = "HS256"
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
+    """Verify a password against a bcrypt hash."""
+    try:
+        return bcrypt.checkpw(
+            plain_password.encode('utf-8'), 
+            hashed_password.encode('utf-8')
+        )
+    except Exception as e:
+        print(f"Password verification error: {e}")
+        return False
 
 def get_password_hash(password: str) -> str:
-    return pwd_context.hash(password)
+    """Hash a password using bcrypt. Truncates to 72 bytes if needed."""
+    # bcrypt has a 72 byte limit
+    password_bytes = password.encode('utf-8')[:72]
+    salt = bcrypt.gensalt()
+    return bcrypt.hashpw(password_bytes, salt).decode('utf-8')
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
@@ -38,7 +49,8 @@ def verify_token(token: str) -> Optional[dict]:
     try:
         payload = jwt.decode(token, settings.secret_key, algorithms=[ALGORITHM])
         return payload
-    except JWTError:
+    except JWTError as e:
+        print(f"JWT verification error: {e}")
         return None
 
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
@@ -68,16 +80,22 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(s
     
     # Fetch user from database
     supabase = get_supabase_admin()
-    result = supabase.table("users").select("*").eq("id", user_id).single().execute()
     
-    if not result.data:
+    # Debug logging
+    print(f"DEBUG get_current_user: Looking up user with id={user_id}")
+    
+    result = supabase.table("users").select("*").eq("id", user_id).execute()
+    
+    if not result.data or len(result.data) == 0:
         print(f"DEBUG: User not found in DB. Token sub: {user_id}")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found",
         )
     
-    user = result.data
+    user = result.data[0]
+    print(f"DEBUG get_current_user: Found user {user['email']} with id {user['id']}")
+    
     if user.get("banned", False):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar';
-import { useAuthStore, useUIStore, demoLogin } from '@/store';
+import { useAuthStore, useUIStore } from '@/store';
 import { niches } from '@/data/seed';
 
 export const MobileSidebar: React.FC = () => {
@@ -111,19 +111,7 @@ export const MobileSidebar: React.FC = () => {
               </div>
             )}
 
-            {/* Demo button */}
-            {!isAuthenticated && (
-              <Button 
-                variant="secondary" 
-                className="w-full mb-4"
-                onClick={() => {
-                  demoLogin();
-                  toggleSidebar();
-                }}
-              >
-                Try Demo Account
-              </Button>
-            )}
+
 
             {/* Main navigation */}
             <nav className="space-y-1">

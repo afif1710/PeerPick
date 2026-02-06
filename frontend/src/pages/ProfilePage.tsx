@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { 
   Calendar, MapPin, Link as LinkIcon, Settings, 
-  UserPlus, UserMinus, CheckCircle, Edit2, AlertTriangle, Mail
+  UserPlus, UserMinus, CheckCircle, Edit2, AlertTriangle, Mail, X, Save
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -10,6 +10,9 @@ import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Label } from '@/components/ui/label';
 import ReviewCard from '@/components/common/ReviewCard';
 import { useAuthStore, useUIStore } from '@/store';
 import { allReviews } from '@/data/seed';
@@ -28,6 +31,12 @@ const ProfilePage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [resending, setResending] = useState(false);
+  
+  // Edit profile state
+  const [isEditing, setIsEditing] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editBio, setEditBio] = useState('');
+  const [saving, setSaving] = useState(false);
 
   // [EMAIL_VERIFICATION] Fetch user profile from API
   useEffect(() => {
@@ -78,6 +87,49 @@ const ProfilePage: React.FC = () => {
       });
     } finally {
       setResending(false);
+    }
+  };
+
+  // Handle starting edit mode
+  const handleStartEdit = () => {
+    if (user) {
+      setEditName(user.name);
+      setEditBio(user.bio || '');
+      setIsEditing(true);
+    }
+  };
+
+  // Handle cancel edit
+  const handleCancelEdit = () => {
+    setIsEditing(false);
+    setEditName('');
+    setEditBio('');
+  };
+
+  // Handle save profile
+  const handleSaveProfile = async () => {
+    if (!user) return;
+    
+    setSaving(true);
+    try {
+      const updatedUser = await apiClient.updateProfile({
+        name: editName,
+        bio: editBio,
+      });
+      setUser(updatedUser);
+      setIsEditing(false);
+      toast({
+        title: 'Profile updated!',
+        description: 'Your changes have been saved.',
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Failed to update',
+        description: err.detail || err.message || 'Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -167,12 +219,30 @@ const ProfilePage: React.FC = () => {
                 
                 <div className="flex gap-2">
                   {isOwnProfile ? (
-                    <Link to="/settings">
-                      <Button variant="outline">
-                        <Settings className="w-4 h-4 mr-2" />
-                        Edit Profile
-                      </Button>
-                    </Link>
+                    <>
+                      {!isEditing ? (
+                        <Button 
+                          variant="outline"
+                          onClick={handleStartEdit}
+                          disabled={!user.verified}
+                          title={!user.verified ? 'Verify your email to edit profile' : 'Edit profile'}
+                        >
+                          <Edit2 className="w-4 h-4 mr-2" />
+                          Edit Profile
+                        </Button>
+                      ) : (
+                        <>
+                          <Button variant="outline" onClick={handleCancelEdit} disabled={saving}>
+                            <X className="w-4 h-4 mr-2" />
+                            Cancel
+                          </Button>
+                          <Button onClick={handleSaveProfile} disabled={saving}>
+                            <Save className="w-4 h-4 mr-2" />
+                            {saving ? 'Saving...' : 'Save'}
+                          </Button>
+                        </>
+                      )}
+                    </>
                   ) : (
                     <Button
                       variant={isFollowing ? 'outline' : 'default'}
@@ -196,8 +266,38 @@ const ProfilePage: React.FC = () => {
             </div>
           </div>
 
-          {/* Bio */}
-          {user.bio && (
+          {/* Edit Profile Form (shown when editing) */}
+          {isEditing && isOwnProfile && (
+            <div className="mt-6 p-4 border border-border rounded-lg bg-muted/30">
+              <h3 className="font-semibold mb-4">Edit Profile</h3>
+              <div className="space-y-4">
+                <div>
+                  <Label htmlFor="editName">Name</Label>
+                  <Input
+                    id="editName"
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    placeholder="Your name"
+                    className="mt-1"
+                  />
+                </div>
+                <div>
+                  <Label htmlFor="editBio">Bio</Label>
+                  <Textarea
+                    id="editBio"
+                    value={editBio}
+                    onChange={(e) => setEditBio(e.target.value)}
+                    placeholder="Tell us about yourself..."
+                    className="mt-1"
+                    rows={3}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Bio (shown when not editing) */}
+          {!isEditing && user.bio && (
             <p className="mt-4 text-muted-foreground max-w-2xl">{user.bio}</p>
           )}
 

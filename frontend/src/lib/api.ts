@@ -48,7 +48,17 @@ class ApiClient {
     });
 
     if (!response.ok) {
-      throw new Error(`API Error: ${response.status}`);
+      // Parse error body for detailed messages
+      let errorBody: { detail?: string } = {};
+      try {
+        errorBody = await response.json();
+      } catch {
+        // Ignore JSON parse errors
+      }
+      const error = new Error(errorBody.detail || `API Error: ${response.status}`) as Error & { status: number; detail?: string };
+      error.status = response.status;
+      error.detail = errorBody.detail;
+      throw error;
     }
 
     return response.json();
@@ -279,6 +289,25 @@ class ApiClient {
     });
   }
 
+  async googleAuth(token: string): Promise<AuthResponse> {
+    // Legacy method - defaults to signin intent
+    return this.oauthSignin('google', token);
+  }
+
+  async oauthSignup(provider: 'google', token: string): Promise<AuthResponse> {
+    return this.request('/api/auth/oauth', {
+      method: 'POST',
+      body: JSON.stringify({ provider, intent: 'signup', token }),
+    });
+  }
+
+  async oauthSignin(provider: 'google', token: string): Promise<AuthResponse> {
+    return this.request('/api/auth/oauth', {
+      method: 'POST',
+      body: JSON.stringify({ provider, intent: 'signin', token }),
+    });
+  }
+
   async getMe(): Promise<{ user: User }> {
     return this.request('/api/auth/me');
   }
@@ -298,8 +327,16 @@ class ApiClient {
 
   // [EMAIL_VERIFICATION] Resend verification email
   async resendVerification(): Promise<{ message: string }> {
-    return this.request('/api/auth/resend_verification', {
+    return this.request('/api/auth/resend-verification', {
       method: 'POST',
+    });
+  }
+
+  // Update current user's profile (requires email verification)
+  async updateProfile(data: { name?: string; bio?: string; avatar?: string }): Promise<User> {
+    return this.request('/api/users/me', {
+      method: 'PATCH',
+      body: JSON.stringify(data),
     });
   }
 
